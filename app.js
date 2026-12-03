@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const VERSAO_APP = '2.0.0';
+const VERSAO_APP = '2.1.0';
 const Calc = window.Calc;
 
 /* =========================================================================
@@ -57,6 +57,7 @@ const S = {
   motoristasHist: [],  // [{ nome, ultima_data }] motoristas já usados (qualquer data)
   taras: {},           // { 'aaaa-mm-dd': { caixa, pallet, bag } } pesos de caixa/pallet/bag de cada entrega
   tarasPadrao: {},     // últimos valores usados (sugestão para a próxima entrega)
+  rascunhos: {},       // "data|id" -> pesagem em andamento (preenchida, ainda não salva)
   // só em memória
   tela: 'lista',
   parceiroId: null,
@@ -74,7 +75,7 @@ async function salvarEstado() {
   try {
     await DB.set('estado', {
       dados: S.dados, lanc: S.lanc, inativacoes: S.inativacoes, data: S.data, ultimoEnvio: S.ultimoEnvio,
-      motoristasHist: S.motoristasHist, taras: S.taras, tarasPadrao: S.tarasPadrao,
+      motoristasHist: S.motoristasHist, taras: S.taras, tarasPadrao: S.tarasPadrao, rascunhos: S.rascunhos,
     });
   } catch (e) {
     aviso('ERRO ao salvar no tablet! ' + (e && e.message ? e.message : ''), 8000);
@@ -390,6 +391,11 @@ function renderLista() {
     '<div><b>' + pesados + '</b><span>Pesados</span></div>' +
     '<div><b>' + naoEntregou + '</b><span>Não entregaram</span></div>' +
     '<div><b>' + faltam + '</b><span>Faltam</span></div></div>';
+  const nRasc = qtdeRascunhos();
+  if (nRasc) {
+    html += '<div class="aviso-rascunhos">📝 ' + nRasc + (nRasc === 1 ? ' pesagem em andamento, ainda não salva'
+      : ' pesagens em andamento, ainda não salvas') + '</div>';
+  }
   const cargas = {};
   ps.forEach(function (p) {
     const r = registroDe(p.id_parceiro);
@@ -449,12 +455,13 @@ function renderGradeLista() {
     const daFazenda = todos.filter(function (p) { return semAcento(normalizarNome(p.fazenda) || 'Sem fazenda') === semAcento(g.nome); });
     const feitos = daFazenda.filter(function (p) { return registroDe(p.id_parceiro); }).length;
     const faltamFaz = daFazenda.length - feitos;
+    const marcaveis = daFazenda.filter(function (p) { return !registroDe(p.id_parceiro) && !rascunhoDe(p.id_parceiro); }).length;
     return '<div class="grupo-fazenda"><h2>' + esc(g.nome) + '</h2>' +
       '<div class="grupo-dir"><span' + (faltamFaz === 0 ? ' class="grupo-completo"' : '') + '>' +
       feitos + ' de ' + daFazenda.length + (faltamFaz === 0 ? ' ✔' : '') + '</span>' +
-      (faltamFaz > 0
+      (marcaveis > 0
         ? '<button class="btn btn-fazenda-nao" data-acao="nao-entregou-fazenda" data-fazenda="' + esc(g.nome) + '">' +
-          (faltamFaz === 1 ? 'Não entregou' : 'Nenhum entregou') + '</button>'
+          (marcaveis === 1 ? 'Não entregou' : 'Nenhum entregou') + '</button>'
         : '') +
       '</div></div>' + cartoesDaFazenda(g.parceiros);
   }).join('');
@@ -494,8 +501,13 @@ function cartoesDaFazenda(parceiros) {
 
 function cartaoParceiro(p) {
   const r = registroDe(p.id_parceiro);
+  const rasc = rascunhoDe(p.id_parceiro);
   let classe = 'a-pesar', estado = '<b>A pesar</b>';
-  if (r) {
+  if (rasc && !r) {
+    classe = 'em-andamento';
+    const lido = Calc.lerNumero(rasc.peso, 1);
+    estado = '<b>Em andamento</b>' + (lido.ok && lido.valor > 0 ? '<small>' + fmtKg(lido.valor) + '</small>' : '');
+  } else if (r) {
     if (r.situacao === 'ENTREGOU') {
       classe = 'pesado';
       estado = '<b>' + fmtKg(r.peso_total_kg) + '</b>';
@@ -503,6 +515,7 @@ function cartaoParceiro(p) {
       classe = 'nao-entregou';
       estado = '<b>Não entregou</b>';
     }
+    if (rasc) { classe += ' com-rascunho'; estado += '<small class="alt-pendente">📝 alteração não salva</small>'; }
   }
   const sub = p.apelido && p.nome !== p.apelido ? p.nome : '';
   return '<button class="cartao ' + classe + '" data-acao="abrir-parceiro" data-id="' + esc(p.id_parceiro) + '">' +
@@ -511,8 +524,38 @@ function cartaoParceiro(p) {
     '<div class="estado">' + estado + '</div></button>';
 }
 
+/* ---------------------------- Rascunhos ----------------------------
+ * Pesagem preenchida e ainda não salva fica guardada no tablet por parceiro e data,
+ * para voltar à lista e continuar depois (pallets pesados fora de ordem).
+ */
+function rascunhoDe(id) { return S.data ? S.rascunhos[chave(S.data, id)] : null; }
+
+/** Guarda o formulário aberto como rascunho (se algo foi alterado). */
+function guardarRascunho() {
+  if (!S.form || !S.form.alterado || !S.parceiroId || !S.data) return false;
+  const f = S.form;
+  S.rascunhos[chave(S.data, S.parceiroId)] = {
+    peso: f.peso, pen: f.pen, modo: f.modo, desc: f.desc, obs: f.obs, motorista: f.motorista,
+    calc: { itens: f.calc.itens.slice(), editando: f.calc.editando, editTara: null },
+    em: new Date().toISOString(),
+  };
+  salvarEstado().catch(function () {});
+  return true;
+}
+
+function apagarRascunho(id) {
+  const k = chave(S.data, id);
+  if (!S.rascunhos[k]) return;
+  delete S.rascunhos[k];
+  salvarEstado().catch(function () {});
+}
+
+function qtdeRascunhos() {
+  return parceirosVisiveis().filter(function (p) { return rascunhoDe(p.id_parceiro); }).length;
+}
+
 /* ---------------------------- Parceiro ---------------------------- */
-function abrirParceiro(id) {
+function abrirParceiro(id, semHistorico) {
   const p = parceiroPorId(id);
   if (!p || !entregaAtual()) return;
   const r = registroDe(id);
@@ -527,8 +570,16 @@ function abrirParceiro(id) {
     calc: { itens: r && r.situacao === 'ENTREGOU' && Array.isArray(r._calc) ? r._calc.slice() : [], editando: null, editTara: null },
     alterado: false,
   };
+  const rasc = rascunhoDe(id);
+  if (rasc) {
+    Object.assign(S.form, {
+      peso: rasc.peso, pen: rasc.pen, modo: rasc.modo, desc: rasc.desc, obs: rasc.obs, motorista: rasc.motorista,
+      calc: { itens: (rasc.calc && rasc.calc.itens || []).slice(), editando: rasc.calc && rasc.calc.editando || null, editTara: null },
+      rascunho: true,
+    });
+  }
   S.tela = 'parceiro';
-  history.pushState({ tela: 'parceiro', id: id }, '');
+  if (!semHistorico) history.pushState({ tela: 'parceiro', id: id }, '');
   render();
   window.scrollTo(0, 0);
 }
@@ -542,7 +593,11 @@ function renderParceiro() {
   const sub = [p.apelido && p.nome !== p.apelido ? p.nome : '', p.fazenda].filter(Boolean).join(' · ');
 
   let estadoReg = '';
-  if (r && r.situacao === 'NAO_ENTREGOU') {
+  if (rascunhoDe(p.id_parceiro)) {
+    estadoReg = '<div class="estado-registro rascunho">' +
+      '<span>📝 Pesagem em andamento, ainda não salva. Continue e toque em Salvar.</span>' +
+      '<button class="btn btn-pequeno" data-acao="descartar-rascunho">Descartar</button></div>';
+  } else if (r && r.situacao === 'NAO_ENTREGOU') {
     estadoReg = '<div class="estado-registro" style="background:var(--laranja-claro);color:var(--laranja)">' +
       'Marcado como NÃO ENTREGOU nesta data. Para lançar o peso, preencha e toque em Salvar.</div>';
   } else if (r && r.situacao === 'ENTREGOU') {
@@ -1072,14 +1127,15 @@ async function marcarFazendaNaoEntregou(nomeFazenda) {
   if (!ent) return;
   const alvo = semAcento(nomeFazenda);
   const restantes = parceirosVisiveis().filter(function (p) {
-    return semAcento(normalizarNome(p.fazenda) || 'Sem fazenda') === alvo && !registroDe(p.id_parceiro);
+    return semAcento(normalizarNome(p.fazenda) || 'Sem fazenda') === alvo && !registroDe(p.id_parceiro) &&
+      !rascunhoDe(p.id_parceiro); // pesagem em andamento não é marcada
   });
-  if (!restantes.length) return;
+  if (!restantes.length) { aviso('Os parceiros que faltam estão com pesagem em andamento.', 3500); return; }
   const ok = await confirmar(
     (restantes.length === 1
       ? 'Marcar o parceiro que falta de ' + nomeFazenda + ' como NÃO ENTREGOU?'
       : 'Marcar os ' + restantes.length + ' parceiros que faltam de ' + nomeFazenda + ' como NÃO ENTREGOU?') +
-    '\n\nQuem já foi lançado não é alterado.',
+    '\n\nQuem já foi lançado ou está com pesagem em andamento não é alterado.',
     'Não entregou', 'btn-laranja');
   if (!ok) return;
   const zeros = Calc.calcular({});
@@ -1097,6 +1153,7 @@ async function marcarFazendaNaoEntregou(nomeFazenda) {
 
 async function gravarRegistro(reg, mensagem) {
   S.lanc[chave(reg.data_entrega, reg.id_parceiro)] = reg;
+  delete S.rascunhos[chave(reg.data_entrega, reg.id_parceiro)];
   try { await salvarEstado(); } catch (e) { return; }
   S.form.alterado = false;
   aviso(mensagem);
@@ -1249,7 +1306,7 @@ async function apagarDados() {
   const ok = await confirmar('Apagar os dados deste tablet?\n\nA planilha não é alterada. Será preciso sincronizar de novo.',
     'Apagar', 'btn-vermelho');
   if (!ok) return;
-  S.dados = null; S.lanc = {}; S.inativacoes = []; S.data = null; S.ultimoEnvio = null;
+  S.dados = null; S.lanc = {}; S.inativacoes = []; S.data = null; S.ultimoEnvio = null; S.rascunhos = {};
   await salvarEstado();
   aviso('Dados apagados.');
   renderConfig();
@@ -1401,6 +1458,9 @@ function aplicarDownload(d) {
       S.lanc[k] = Object.assign({}, rs, { _pendente: false, _erro: null, _enviado_em: rs.atualizado_em, _calc: calc });
     }
   });
+  Object.keys(S.rascunhos).forEach(function (k) {
+    if (!abertas.has(k.split('|')[0])) delete S.rascunhos[k];
+  });
   // Descarta lançamentos já enviados de entregas que não estão mais abertas
   Object.keys(S.lanc).forEach(function (k) {
     const r = S.lanc[k];
@@ -1436,6 +1496,14 @@ const ACOES = {
     renderMotoristas();
   },
   'mot-novo': abrirModalMot,
+  'descartar-rascunho': async function () {
+    if (!(await confirmar('Descartar a pesagem em andamento de ' + nomeExibicao(parceiroPorId(S.parceiroId)) + '?\n\n' +
+      'O que foi preenchido e não salvo será apagado.', 'Descartar', 'btn-vermelho'))) return;
+    const id = S.parceiroId;
+    apagarRascunho(id);
+    abrirParceiro(id, true);   // reabre limpo, na mesma tela (sem mexer no "voltar")
+    aviso('Pesagem descartada', 2000);
+  },
   'mm-escolher': function (el) { fecharModalMot(el.dataset.valor); },
   'mm-usar': usarNomeDigitado,
   'mm-cancelar': function () { fecharModalMot(null); },
@@ -1578,12 +1646,9 @@ window.addEventListener('popstate', async function (ev) {
   if (!$('#modal-calc').hidden) $('#modal-calc').hidden = true; // ... e a calculadora (os itens ficam guardados)
   // continua na mesma tela do parceiro (ex.: janela do motorista fechada): nada a redesenhar
   if (S.tela === 'parceiro' && st.tela === 'parceiro' && st.id === S.parceiroId && S.form) return;
-  if (S.tela === 'parceiro' && S.form && S.form.alterado && st.tela !== 'parceiro') {
-    history.pushState({ tela: 'parceiro', id: S.parceiroId }, '');
-    const sair = await confirmar('Sair sem salvar?\n\nO que foi digitado será perdido.',
-      'Sair sem salvar', 'btn-vermelho', 'Continuar editando');
-    if (sair) { S.form.alterado = false; history.back(); }
-    return;
+  // saindo do parceiro com algo preenchido e não salvo: guarda como rascunho para continuar depois
+  if (S.tela === 'parceiro' && st.tela !== 'parceiro' && guardarRascunho()) {
+    aviso('Pesagem guardada. Continue depois tocando no parceiro.', 3000);
   }
   if (st.tela === 'parceiro' && st.id === S.parceiroId && S.form) S.tela = 'parceiro';
   else if (st.tela === 'config') S.tela = 'config';
@@ -1652,6 +1717,7 @@ async function iniciar() {
       S.data = e.data || null;
       S.ultimoEnvio = e.ultimoEnvio || null;
       S.motoristasHist = e.motoristasHist || [];
+      S.rascunhos = e.rascunhos || {};
       S.taras = e.taras || {};
       S.tarasPadrao = e.tarasPadrao || {};
     }

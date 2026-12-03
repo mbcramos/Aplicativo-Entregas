@@ -478,3 +478,17 @@ button:not(:disabled), .cartao { cursor: pointer; }
 .recebe .val { display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; column-gap: 10px; }
 .recebe .val-peso { font-size: 1.35rem; font-weight: 700; color: var(--texto); white-space: nowrap; }
 .recebe .val-sep { color: var(--texto-suave); margin-right: 10px; }
+
+/* ---------- pesagens em andamento (rascunhos) ---------- */
+.cartao.em-andamento { border-left-color: var(--azul); background: #f5f8fd; }
+.cartao.em-andamento .estado b { color: var(--azul); }
+.alt-pendente { color: var(--azul); font-weight: 700; }
+.estado-registro.rascunho {
+  background: var(--azul-claro); color: var(--azul);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.estado-registro.rascunho .btn-pequeno { color: var(--vermelho); border-color: #e5b3ae; background: #fff; }
+.aviso-rascunhos {
+  background: var(--azul-claro); color: var(--azul); font-weight: 700;
+  border-radius: 12px; padding: 10px 14px; margin-bottom: 12px;
+}
