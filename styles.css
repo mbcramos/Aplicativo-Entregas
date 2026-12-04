@@ -492,3 +492,6 @@ button:not(:disabled), .cartao { cursor: pointer; }
   background: var(--azul-claro); color: var(--azul); font-weight: 700;
   border-radius: 12px; padding: 10px 14px; margin-bottom: 12px;
 }
+
+/* avisos da tela do parceiro com a mesma largura do formulário */
+.cab-parceiro ~ .estado-registro, .cab-parceiro ~ .obs-fixa { max-width: 780px; }

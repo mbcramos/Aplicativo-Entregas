@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const VERSAO_APP = '2.1.0';
+const VERSAO_APP = '2.1.1';
 const Calc = window.Calc;
 
 /* =========================================================================
